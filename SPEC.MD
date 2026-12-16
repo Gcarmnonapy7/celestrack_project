@@ -131,3 +131,52 @@ orbital-warehouse/
 * **Acceptance Criteria:**
   * `docker compose up -d grafana` serves the pre-provisioned dashboard at `http://localhost:3000` with 0 manual UI steps.
   * All 4 panels query DuckDB and render with 0 SQL or plugin errors.
+
+
+Milestone 6: Infrastructure as Code (Terraform + LocalStack)
+Goal: Provision a reproducible S3 raw landing zone (emulated locally via LocalStack) and declarative Grafana alert rules using Terraform, decoupling raw object storage from analytical compute.
+
+Deliverables:
+
+Docker Service (docker-compose.yml): Add a localstack service (localstack/localstack:latest) exposing port 4566 with SERVICES=s3,iam and a persistent volume mount.
+
+Terraform Configuration (infra/):
+
+infra/providers.tf: Configure the hashicorp/aws provider targeting http://localhost:4566 when var.environment == "local" (with s3_use_path_style = true, skip_credentials_validation = true, and skip_requesting_account_id = true), plus the grafana/grafana provider targeting http://localhost:3000.
+
+infra/variables.tf: Define environment (default "local"), project_name (default "orbital-warehouse"), and raw_retention_days (default 90).
+
+infra/main.tf:
+
+aws_s3_bucket.raw_landing (${var.project_name}-raw-landing-${var.environment}).
+
+aws_s3_bucket_versioning.raw_landing (status = "Enabled").
+
+aws_s3_bucket_lifecycle_configuration.raw_retention expiring daily raw snapshots after var.raw_retention_days.
+
+aws_iam_role and aws_iam_policy granting least-privilege read/write access to the landing bucket for ingestion and read-only access for transformation.
+
+grafana_rule_group defining an alert rule that fires when daily cataloged atmospheric decays exceed 10 objects.
+
+infra/outputs.tf: Export raw_bucket_name, raw_bucket_arn, and s3_endpoint_url.
+
+Makefile Targets (Makefile): Add infra-init, infra-plan, infra-apply, and infra-destroy.
+
+Acceptance Criteria:
+
+make infra-apply executes terraform init and terraform apply -auto-approve inside infra/ with 0 errors.
+
+Inspecting LocalStack S3 (awslocal s3api get-bucket-versioning --bucket orbital-warehouse-raw-landing-local) confirms the bucket exists with versioning enabled.
+
+Running make infra-plan immediately after make infra-apply outputs No changes. Your infrastructure matches the configuration.
+
+Pipeline Integration Updates for SPEC.md (Milestones 1–4)
+To wire the Terraform-managed S3 raw zone into the rest of the Antigravity specification without broken dependencies, include these adjustments in your earlier milestones:
+
+Milestone 1 (pyproject.toml): Include dlt[parquet,s3] alongside dbt-duckdb so pyarrow and s3fs are installed for Parquet-to-S3 writes.
+
+Milestone 2 (ingestion/load_celestrak.py & load_ucs.py): Configure dlt to write daily Parquet snapshots to s3://orbital-warehouse-raw-landing-local/satcat/YYYY-MM-DD/ and ucs/latest/ via AWS_ENDPOINT_URL=http://localhost:4566.
+
+Milestone 3 (transform/profiles.yml & Staging): Enable DuckDB's httpfs extension in profiles.yml (extensions: [httpfs], s3_endpoint: localhost:4566, s3_use_ssl: false, s3_url_style: path) so stg_satcat.sql and stg_ucs.sql read directly via read_parquet('s3://orbital-warehouse-raw-landing-local/satcat/**/*.parquet').
+
+Milestone 4 (docker-compose.yml & Airflow DAG): Pass AWS_ENDPOINT_URL=http://localstack:4566 to the Airflow containers and configure the extract_load_satcat task to target the LocalStack container endpoint.
