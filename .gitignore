@@ -23,3 +23,10 @@ __pycache__/
 # Airflow & dlt local state
 orchestration/logs/
 .dlt/
+
+# Terraform local state & provider cache
+infra/.terraform/
+infra/*.tfstate
+infra/*.tfstate.*
+infra/*.tfvars
+infra/crash.log
