@@ -1,0 +1,24 @@
+# DuckDB local database files
+data/*.duckdb*
+
+# dbt build artifacts & packages
+transform/target/
+transform/dbt_packages/
+transform/logs/
+
+# Grafana runtime plugins
+dashboard/grafana/plugins/
+
+# Environment & secrets
+.env
+
+# Python / virtualenv / tooling
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Airflow & dlt local state
+orchestration/logs/
+.dlt/
