@@ -1,0 +1,63 @@
+version: 2
+
+models:
+  - name: dim_objects
+    description: Current catalog attributes for every tracked Earth-orbit object, enriched with UCS commercial metadata and launch site reference data.
+    columns:
+      - name: norad_cat_id
+        description: Unique NORAD catalog identifier.
+        data_tests:
+          - unique
+          - not_null
+      - name: object_type
+        description: Object classification code from CelesTrak SATCAT.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['PAY', 'R/B', 'DEB', 'UNK']
+      - name: orbit_regime
+        description: Derived orbital altitude classification.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Decayed', 'LEO', 'MEO', 'GEO', 'HEO / Deep Space']
+
+  - name: dim_object_history
+    description: SCD Type 2 analytical dimension over snp_satcat_history tracking operational status, decay, and orbital parameter transitions.
+    columns:
+      - name: history_sk
+        description: Surrogate key identifying each historical version row.
+        data_tests:
+          - unique
+          - not_null
+      - name: norad_cat_id
+        description: NORAD catalog identifier.
+        data_tests:
+          - not_null
+
+  - name: dim_launch_sites
+    description: Seed-backed reference dimension mapping SATCAT launch site codes to names, countries, and geographic coordinates.
+    columns:
+      - name: launch_site_code
+        description: Standardized CelesTrak launch site code.
+        data_tests:
+          - unique
+          - not_null
+
+  - name: fct_orbital_events
+    description: Event-grain fact table capturing launch (+1) and atmospheric decay (-1) lifecycle milestones.
+    columns:
+      - name: event_id
+        description: Unique composite key (<norad_cat_id>_<event_type>).
+        data_tests:
+          - unique
+          - not_null
+      - name: event_type
+        description: Lifecycle event type (LAUNCH or DECAY).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['LAUNCH', 'DECAY']

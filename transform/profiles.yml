@@ -1,0 +1,8 @@
+orbital_warehouse:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('ORBITAL_DB_PATH', '../data/orbital.duckdb') }}"
+      schema: main
+      threads: 4

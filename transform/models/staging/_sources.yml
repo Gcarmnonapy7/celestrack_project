@@ -1,0 +1,22 @@
+version: 2
+
+sources:
+  - name: raw_space
+    description: Raw satellite catalogs ingested via dlt into DuckDB.
+    schema: raw_space
+    tables:
+      - name: raw_satcat
+        description: Daily full snapshot of the CelesTrak SATCAT catalog.
+        columns:
+          - name: norad_cat_id
+            description: NORAD catalog identifier assigned to each tracked object.
+            data_tests:
+              - not_null
+              - unique
+      - name: raw_ucs
+        description: Static Union of Concerned Scientists (UCS) Satellite Database for commercial metadata enrichment.
+        columns:
+          - name: norad_number
+            description: NORAD catalog number for matching against CelesTrak SATCAT.
+            data_tests:
+              - not_null

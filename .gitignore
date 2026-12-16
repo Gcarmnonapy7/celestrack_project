@@ -5,6 +5,7 @@ data/*.duckdb*
 transform/target/
 transform/dbt_packages/
 transform/logs/
+.user.yml
 
 # Grafana runtime plugins
 dashboard/grafana/plugins/
