@@ -24,6 +24,17 @@ An end-to-end, zero-cost local Batch ELT data lakehouse that tracks every catalo
 - Docker & Docker Compose
 - GNU Make (Terraform runs natively if installed, or automatically via `hashicorp/terraform:1.10` Docker image)
 
+### One-Command Launch (`run.sh`)
+```bash
+./run.sh              # Full end-to-end run: install, Docker up, Terraform apply, ingest, dbt transform & test
+./run.sh status       # Show service status, S3 Parquet objects, and local URLs
+./run.sh transform    # Rebuild dbt models & tests (automatically pauses/resumes Grafana for DuckDB locking)
+./run.sh dag-test     # Execute Airflow orbital_elt_dag end-to-end
+./run.sh down         # Stop all containers
+```
+
+### Step-by-Step Quickstart
+
 ### 1. Install Local Python Environment
 ```bash
 make install
@@ -121,6 +132,7 @@ seeds.launch_sites ───────────────────► 
 ├── tests/                      # Offline pytest unit tests for Parquet-to-S3 ingestion pipelines
 ├── data/                       # Gitignored local DuckDB storage (orbital.duckdb)
 ├── docker-compose.yml          # Postgres, LocalStack, Airflow LocalExecutor, and Grafana Ubuntu stack
+├── run.sh                      # Executable project runner orchestrating local setup, IaC, ELT, and tests
 ├── Makefile                    # Automation targets (install, ingest, transform, test, up, down, docs, infra-*)
 ├── pyproject.toml              # Python dependencies (dlt[duckdb,parquet,s3], dbt-duckdb, pandas, pytest)
 ├── ARCHITECTURE.MD             # System architecture, trade-offs, and data flow diagrams
