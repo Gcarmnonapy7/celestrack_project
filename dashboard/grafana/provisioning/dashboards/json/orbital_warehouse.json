@@ -1,0 +1,658 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "End-to-end orbital telemetry, congestion trends, launch cadence, and SCD Type 2 status changes backed by DuckDB.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "orbital-duckdb"
+      },
+      "description": "Cumulative active payloads, rocket bodies, and debris in Low Earth Orbit (apogee < 2,000 km) from 1957 to present.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "Active Objects",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 35,
+            "gradientMode": "opacity",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "pointSize": 4,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Payloads (PAY)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rocket Bodies (R/B)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Debris (DEB)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 16,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "dataset": "default",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "orbital-duckdb"
+          },
+          "editorMode": "code",
+          "format": 1,
+          "rawQuery": true,
+          "rawSql": "WITH years AS (\n  SELECT UNNEST(generate_series(1957, EXTRACT(YEAR FROM CURRENT_DATE)::INTEGER)) AS year\n),\nleo_events AS (\n  SELECT\n    e.event_year AS year,\n    e.object_type,\n    SUM(e.event_delta) AS net_change\n  FROM marts.fct_orbital_events e\n  JOIN marts.dim_objects d ON e.norad_cat_id = d.norad_cat_id\n  WHERE d.apogee < 2000\n    AND e.object_type IN ('PAY', 'R/B', 'DEB')\n    AND ('ALL' IN (${owner_code:sqlstring}) OR e.owner_code IN (${owner_code:sqlstring}))\n    AND ('ALL' IN (${orbit_regime:sqlstring}) OR d.orbit_regime IN (${orbit_regime:sqlstring}))\n  GROUP BY 1, 2\n),\ngrid AS (\n  SELECT y.year, t.object_type, COALESCE(le.net_change, 0) AS net_change\n  FROM years y\n  CROSS JOIN (VALUES ('PAY'), ('R/B'), ('DEB')) AS t(object_type)\n  LEFT JOIN leo_events le ON le.year = y.year AND le.object_type = t.object_type\n),\ncumulative AS (\n  SELECT\n    MAKE_TIMESTAMP(year, 1, 1, 0, 0, 0) AS time,\n    object_type,\n    SUM(net_change) OVER (PARTITION BY object_type ORDER BY year ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS active_objects\n  FROM grid\n)\nSELECT\n  time,\n  MAX(CASE WHEN object_type = 'PAY' THEN active_objects END)::DOUBLE AS \"Payloads (PAY)\",\n  MAX(CASE WHEN object_type = 'R/B' THEN active_objects END)::DOUBLE AS \"Rocket Bodies (R/B)\",\n  MAX(CASE WHEN object_type = 'DEB' THEN active_objects END)::DOUBLE AS \"Debris (DEB)\"\nFROM cumulative\nGROUP BY time\nORDER BY time;",
+          "refId": "A"
+        }
+      ],
+      "title": "Orbital Congestion Over Time (LEO, 1957–Present)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "orbital-duckdb"
+      },
+      "description": "Active cataloged objects grouped across LEO, MEO, GEO, and HEO / Deep Space altitude bands.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "Objects",
+            "axisPlacement": "auto",
+            "fillOpacity": 80,
+            "gradientMode": "scheme",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "lineWidth": 1,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 16,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "barRadius": 0.1,
+        "barWidth": 0.65,
+        "colorByField": "Orbit Regime",
+        "fullHighlight": false,
+        "groupWidth": 0.7,
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "orientation": "horizontal",
+        "showValue": "always",
+        "stacking": "none",
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        },
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0
+      },
+      "targets": [
+        {
+          "dataset": "default",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "orbital-duckdb"
+          },
+          "editorMode": "code",
+          "format": 1,
+          "rawQuery": true,
+          "rawSql": "SELECT\n  orbit_regime AS \"Orbit Regime\",\n  COUNT(*)::DOUBLE AS \"Cataloged Objects\"\nFROM marts.dim_objects\nWHERE orbit_regime IN ('LEO', 'MEO', 'GEO', 'HEO / Deep Space')\n  AND ('ALL' IN (${owner_code:sqlstring}) OR owner_code IN (${owner_code:sqlstring}))\n  AND ('ALL' IN (${orbit_regime:sqlstring}) OR orbit_regime IN (${orbit_regime:sqlstring}))\nGROUP BY orbit_regime\nORDER BY CASE orbit_regime\n  WHEN 'LEO' THEN 1\n  WHEN 'MEO' THEN 2\n  WHEN 'GEO' THEN 3\n  WHEN 'HEO / Deep Space' THEN 4\n  ELSE 5\nEND;",
+          "refId": "A"
+        }
+      ],
+      "title": "Altitude Band Breakdown",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "orbital-duckdb"
+      },
+      "description": "Annual cataloged objects launched by major spacefaring operators/countries.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "Objects Launched",
+            "axisPlacement": "auto",
+            "fillOpacity": 85,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "lineWidth": 1,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "id": 3,
+      "options": {
+        "barRadius": 0,
+        "barWidth": 0.85,
+        "fullHighlight": false,
+        "groupWidth": 0.8,
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "orientation": "vertical",
+        "showValue": "never",
+        "stacking": "normal",
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "xField": "Year",
+        "xTickLabelRotation": -45,
+        "xTickLabelSpacing": 100
+      },
+      "targets": [
+        {
+          "dataset": "default",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "orbital-duckdb"
+          },
+          "editorMode": "code",
+          "format": 1,
+          "rawQuery": true,
+          "rawSql": "SELECT\n  CAST(launch_year AS VARCHAR) AS \"Year\",\n  COUNT(*) FILTER (WHERE owner_code = 'US')::DOUBLE AS \"US\",\n  COUNT(*) FILTER (WHERE owner_code = 'CIS')::DOUBLE AS \"CIS\",\n  COUNT(*) FILTER (WHERE owner_code = 'PRC')::DOUBLE AS \"PRC\",\n  COUNT(*) FILTER (WHERE owner_code NOT IN ('US', 'CIS', 'PRC') OR owner_code IS NULL)::DOUBLE AS \"Other\"\nFROM marts.dim_objects\nWHERE launch_year IS NOT NULL\n  AND ('ALL' IN (${owner_code:sqlstring}) OR owner_code IN (${owner_code:sqlstring}))\n  AND ('ALL' IN (${orbit_regime:sqlstring}) OR orbit_regime IN (${orbit_regime:sqlstring}))\nGROUP BY launch_year\nORDER BY launch_year;",
+          "refId": "A"
+        }
+      ],
+      "title": "Launch Cadence by Operator / Country",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "orbital-duckdb"
+      },
+      "description": "World map plotting launch sites from dim_launch_sites sized by total cataloged objects launched.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "continuous-BlYlRd"
+          },
+          "custom": {
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1000
+              },
+              {
+                "color": "red",
+                "value": 10000
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "id": 4,
+      "options": {
+        "basemap": {
+          "config": {},
+          "name": "Layer 0",
+          "type": "default"
+        },
+        "controls": {
+          "mouseWheelZoom": true,
+          "showAttribution": true,
+          "showDebug": false,
+          "showMeasure": false,
+          "showScale": false,
+          "showZoom": true
+        },
+        "layers": [
+          {
+            "config": {
+              "showLegend": true,
+              "style": {
+                "color": {
+                  "field": "launched_objects",
+                  "fixed": "dark-orange"
+                },
+                "opacity": 0.75,
+                "rotation": {
+                  "fixed": 0,
+                  "max": 360,
+                  "min": -360,
+                  "mode": "mod"
+                },
+                "size": {
+                  "field": "launched_objects",
+                  "fixed": 6,
+                  "max": 22,
+                  "min": 5
+                },
+                "symbol": {
+                  "fixed": "img/icons/marker/circle.svg",
+                  "mode": "fixed"
+                },
+                "symbolAlign": {
+                  "horizontal": "center",
+                  "vertical": "center"
+                },
+                "textConfig": {
+                  "fontSize": 12,
+                  "offsetX": 0,
+                  "offsetY": 0,
+                  "textAlign": "center",
+                  "textBaseline": "middle"
+                }
+              }
+            },
+            "location": {
+              "latitude": "latitude",
+              "longitude": "longitude",
+              "mode": "coords"
+            },
+            "name": "Launch Sites",
+            "tooltip": true,
+            "type": "markers"
+          }
+        ],
+        "tooltip": {
+          "mode": "details"
+        },
+        "view": {
+          "allLayers": true,
+          "id": "zero",
+          "lat": 20,
+          "lon": 10,
+          "zoom": 1.5
+        }
+      },
+      "targets": [
+        {
+          "dataset": "default",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "orbital-duckdb"
+          },
+          "editorMode": "code",
+          "format": 1,
+          "rawQuery": true,
+          "rawSql": "SELECT\n  s.launch_site_code,\n  s.site_name,\n  s.country,\n  s.latitude,\n  s.longitude,\n  COUNT(o.norad_cat_id)::DOUBLE AS launched_objects\nFROM marts.dim_launch_sites s\nJOIN marts.dim_objects o ON s.launch_site_code = o.launch_site_code\nWHERE s.latitude IS NOT NULL\n  AND s.longitude IS NOT NULL\n  AND ('ALL' IN (${owner_code:sqlstring}) OR o.owner_code IN (${owner_code:sqlstring}))\n  AND ('ALL' IN (${orbit_regime:sqlstring}) OR o.orbit_regime IN (${orbit_regime:sqlstring}))\nGROUP BY 1, 2, 3, 4, 5\nORDER BY launched_objects DESC;",
+          "refId": "A"
+        }
+      ],
+      "title": "Global Launch Sites",
+      "type": "geomap"
+    },
+    {
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "orbital-duckdb"
+      },
+      "description": "Powered by SCD Type 2 dim_object_history: cataloged objects that decayed or changed operational status in the last 7 days.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 18
+      },
+      "id": 5,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": true,
+          "fields": "",
+          "reducer": [
+            "count"
+          ],
+          "show": true
+        },
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": true,
+            "displayName": "Decay Date"
+          }
+        ]
+      },
+      "targets": [
+        {
+          "dataset": "default",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "orbital-duckdb"
+          },
+          "editorMode": "code",
+          "format": 1,
+          "rawQuery": true,
+          "rawSql": "SELECT\n  norad_cat_id AS \"NORAD ID\",\n  object_name AS \"Object Name\",\n  object_type AS \"Type\",\n  owner_code AS \"Owner\",\n  orbit_regime AS \"Orbit Regime\",\n  previous_ops_status_code AS \"Prev Status\",\n  ops_status_code AS \"Current Status\",\n  CAST(decay_date AS VARCHAR) AS \"Decay Date\",\n  CAST(valid_from AS VARCHAR) AS \"Detected At (UTC)\"\nFROM marts.dim_object_history\nWHERE is_current = TRUE\n  AND (\n    (decay_date IS NOT NULL AND decay_date >= CURRENT_DATE - INTERVAL '7 days')\n    OR (\n      previous_ops_status_code IS NOT NULL\n      AND ops_status_code IS DISTINCT FROM previous_ops_status_code\n      AND valid_from >= CURRENT_TIMESTAMP - INTERVAL '7 days'\n    )\n  )\n  AND ('ALL' IN (${owner_code:sqlstring}) OR owner_code IN (${owner_code:sqlstring}))\n  AND ('ALL' IN (${orbit_regime:sqlstring}) OR orbit_regime IN (${orbit_regime:sqlstring}))\nORDER BY COALESCE(decay_date, CAST(valid_from AS DATE)) DESC, norad_cat_id DESC\nLIMIT 100;",
+          "refId": "A"
+        }
+      ],
+      "title": "Recent Status Changes (Last 7 Days)",
+      "type": "table"
+    }
+  ],
+  "refresh": "5m",
+  "schemaVersion": 39,
+  "tags": [
+    "orbital",
+    "duckdb",
+    "space-debris",
+    "celestrak"
+  ],
+  "templating": {
+    "list": [
+      {
+        "allValue": "ALL",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "motherduck-duckdb-datasource",
+          "uid": "orbital-duckdb"
+        },
+        "definition": "SELECT DISTINCT owner_code FROM marts.dim_objects WHERE owner_code IS NOT NULL ORDER BY owner_code;",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Owner Code",
+        "multi": true,
+        "name": "owner_code",
+        "options": [],
+        "query": {
+          "dataset": "default",
+          "editorMode": "code",
+          "format": 1,
+          "rawQuery": true,
+          "rawSql": "SELECT DISTINCT owner_code FROM marts.dim_objects WHERE owner_code IS NOT NULL ORDER BY owner_code;",
+          "refId": "A"
+        },
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": "ALL",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "motherduck-duckdb-datasource",
+          "uid": "orbital-duckdb"
+        },
+        "definition": "SELECT DISTINCT orbit_regime FROM marts.dim_objects WHERE orbit_regime IS NOT NULL ORDER BY orbit_regime;",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Orbit Regime",
+        "multi": true,
+        "name": "orbit_regime",
+        "options": [],
+        "query": {
+          "dataset": "default",
+          "editorMode": "code",
+          "format": 1,
+          "rawQuery": true,
+          "rawSql": "SELECT DISTINCT orbit_regime FROM marts.dim_objects WHERE orbit_regime IS NOT NULL ORDER BY orbit_regime;",
+          "refId": "A"
+        },
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "1957-01-01T00:00:00.000Z",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "utc",
+  "title": "Space Debris & Satellite Lifecycle Warehouse",
+  "uid": "orbital-warehouse",
+  "version": 1,
+  "weekStart": ""
+}

@@ -1,0 +1,13 @@
+apiVersion: 1
+
+datasources:
+  - name: Orbital DuckDB
+    uid: orbital-duckdb
+    type: motherduck-duckdb-datasource
+    access: proxy
+    isDefault: true
+    editable: false
+    jsonData:
+      path: /data/orbital.duckdb
+      readOnly: true
+      homeDirectory: /var/lib/grafana
