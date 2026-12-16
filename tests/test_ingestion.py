@@ -1,4 +1,4 @@
-"""Offline unit tests for CelesTrak SATCAT and UCS ingestion pipelines."""
+"""Offline unit tests for CelesTrak SATCAT and UCS Parquet-to-S3 ingestion pipelines."""
 
 from __future__ import annotations
 
@@ -39,11 +39,9 @@ def test_parse_satcat_valid_schema() -> None:
     for col in ("NORAD_CAT_ID", "OBJECT_TYPE", "APOGEE", "PERIGEE", "ingested_at"):
         assert col in df.columns
 
-    # Verify blank / whitespace-only cells normalize to None
     assert df.loc[0, "DECAY_DATE"] is None
     assert df.loc[2, "OPS_STATUS_CODE"] is None
     assert df.loc[2, "RCS"] is None
-    # Verify IDs and altitudes remain strings without float suffix
     assert df.loc[0, "NORAD_CAT_ID"] == "25544"
     assert df.loc[0, "APOGEE"] == "422"
     assert df.loc[0, "PERIGEE"] == "418"
@@ -69,29 +67,46 @@ def test_parse_satcat_empty_rows() -> None:
         parse_satcat_csv(header_only)
 
 
-def test_load_satcat_idempotent_replace(tmp_path: Path) -> None:
-    db_path = tmp_path / "test_orbital.duckdb"
+def test_load_satcat_idempotent_parquet_partition(tmp_path: Path) -> None:
+    bucket_dir = tmp_path / "raw_landing"
     df = parse_satcat_csv(SATCAT_FIXTURE)
 
-    first = load_satcat(df, db_path=db_path)
+    # Same-day reload must replace without creating duplicate Parquet files
+    first = load_satcat(df, bucket_url=str(bucket_dir), snapshot_date="2026-12-16")
     first.raise_on_failed_jobs()
-
-    second = load_satcat(df, db_path=db_path)
+    second = load_satcat(df, bucket_url=str(bucket_dir), snapshot_date="2026-12-16")
     second.raise_on_failed_jobs()
 
-    with duckdb.connect(str(db_path), read_only=True) as conn:
-        row_count = conn.execute("SELECT COUNT(*) FROM raw_space.raw_satcat").fetchone()[0]
-        columns = {
+    day1_files = [
+        p
+        for p in (bucket_dir / "satcat" / "2026-12-16").rglob("*.parquet")
+        if ".dlt" not in p.parts
+    ]
+    assert len(day1_files) == 1
+
+    # Different day preserves prior daily partition
+    day2 = load_satcat(df, bucket_url=str(bucket_dir), snapshot_date="2026-12-17")
+    day2.raise_on_failed_jobs()
+    all_files = [
+        p
+        for p in (bucket_dir / "satcat").rglob("*.parquet")
+        if ".dlt" not in p.parts
+    ]
+    assert len(all_files) == 2
+
+    with duckdb.connect(":memory:") as conn:
+        glob_path = f"{bucket_dir}/satcat/2026-12-16/**/*.parquet"
+        row_count = conn.execute(f"SELECT COUNT(*) FROM read_parquet('{glob_path}')").fetchone()[0]
+        cols = {
             row[0]
             for row in conn.execute(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_schema = 'raw_space' AND table_name = 'raw_satcat'"
+                f"DESCRIBE SELECT * FROM read_parquet('{glob_path}')"
             ).fetchall()
         }
 
     assert row_count == 3
     for expected in ("norad_cat_id", "object_type", "apogee", "perigee", "ingested_at"):
-        assert expected in columns
+        assert expected in cols
 
 
 def test_parse_ucs_tsv_and_csv() -> None:
@@ -122,28 +137,28 @@ def test_parse_ucs_missing_columns_and_empty() -> None:
         parse_ucs_csv(empty_norad_csv)
 
 
-def test_load_ucs_idempotent_replace(tmp_path: Path) -> None:
-    db_path = tmp_path / "test_ucs.duckdb"
+def test_load_ucs_idempotent_parquet_replace(tmp_path: Path) -> None:
+    bucket_dir = tmp_path / "raw_landing"
     df = parse_ucs_csv(UCS_TSV_FIXTURE)
 
-    first = load_ucs(df, db_path=db_path)
+    first = load_ucs(df, bucket_url=str(bucket_dir))
     first.raise_on_failed_jobs()
-
-    second = load_ucs(df, db_path=db_path)
+    second = load_ucs(df, bucket_url=str(bucket_dir))
     second.raise_on_failed_jobs()
 
-    with duckdb.connect(str(db_path), read_only=True) as conn:
-        row_count = conn.execute("SELECT COUNT(*) FROM raw_space.raw_ucs").fetchone()[0]
-        columns = {
+    parquet_files = list((bucket_dir / "ucs" / "latest").glob("*.parquet"))
+    assert len(parquet_files) == 1
+
+    with duckdb.connect(":memory:") as conn:
+        glob_path = f"{bucket_dir}/ucs/latest/*.parquet"
+        row_count = conn.execute(f"SELECT COUNT(*) FROM read_parquet('{glob_path}')").fetchone()[0]
+        cols = {
             row[0]
             for row in conn.execute(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_schema = 'raw_space' AND table_name = 'raw_ucs'"
+                f"DESCRIBE SELECT * FROM read_parquet('{glob_path}')"
             ).fetchall()
         }
 
     assert row_count == 2
-    assert "norad_number" in columns
-    assert "operator_owner" in columns
-    assert "purpose" in columns
-    assert "ingested_at" in columns
+    for expected in ("norad_number", "operator_owner", "purpose", "ingested_at"):
+        assert expected in cols

@@ -1,4 +1,4 @@
-"""Idempotent ingestion pipeline for the UCS Satellite Database."""
+"""Idempotent ingestion pipeline writing the UCS Satellite Database Parquet snapshot to S3."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import dlt
+from dlt.common.configuration.specs import AwsCredentials
 import pandas as pd
 import requests
 
@@ -18,16 +19,37 @@ UCS_URLS = (
     "https://www.ucs.org/media/11493",
 )
 REQUIRED_COLUMNS = ("NORAD Number", "Operator/Owner", "Purpose")
-DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "orbital.duckdb"
+DEFAULT_RAW_BUCKET = "orbital-warehouse-raw-landing-local"
+DEFAULT_S3_ENDPOINT = "http://localhost:4566"
+DEFAULT_PIPELINES_DIR = Path(
+    os.environ.get(
+        "DLT_PIPELINES_DIR",
+        str(Path(__file__).resolve().parent.parent / "data" / ".dlt"),
+    )
+)
 DEFAULT_CHUNK_SIZE = 5_000
 
 
-def get_db_path(db_path: str | Path | None = None) -> Path:
-    """Resolve the DuckDB file path and ensure its parent directory exists."""
-    raw_path = db_path or os.environ.get("ORBITAL_DB_PATH") or DEFAULT_DB_PATH
-    resolved = Path(raw_path).expanduser().resolve()
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    return resolved
+def get_raw_bucket(bucket: str | None = None) -> str:
+    """Resolve the target S3 raw landing bucket name."""
+    return bucket or os.environ.get("RAW_S3_BUCKET") or DEFAULT_RAW_BUCKET
+
+
+def get_s3_endpoint(endpoint_url: str | None = None) -> str:
+    """Resolve the S3 endpoint URL (LocalStack by default)."""
+    return endpoint_url or os.environ.get("AWS_ENDPOINT_URL") or DEFAULT_S3_ENDPOINT
+
+
+def build_s3_credentials(endpoint_url: str | None = None) -> AwsCredentials:
+    """Construct dlt AwsCredentials targeting LocalStack or AWS S3."""
+    resolved_endpoint = get_s3_endpoint(endpoint_url)
+    return AwsCredentials(
+        aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID", "test"),
+        aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY", "test"),
+        region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+        endpoint_url=resolved_endpoint,
+        s3_url_style="path",
+    )
 
 
 def decode_bytes(raw_bytes: bytes) -> str:
@@ -163,21 +185,38 @@ def _iter_chunks(
 
 def load_ucs(
     df: pd.DataFrame,
-    db_path: str | Path | None = None,
+    bucket_url: str | None = None,
+    endpoint_url: str | None = None,
+    pipelines_dir: str | Path | None = None,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
 ) -> Any:
-    """Load parsed UCS rows into raw_space.raw_ucs using dlt replace mode."""
-    resolved_db = get_db_path(db_path)
+    """Write parsed UCS rows as Parquet to s3://<bucket>/ucs/latest/ via dlt replace mode."""
+    base_url = (bucket_url or f"s3://{get_raw_bucket()}").rstrip("/")
+    is_s3 = base_url.startswith("s3://")
+    credentials = build_s3_credentials(endpoint_url) if is_s3 else None
 
-    @dlt.resource(name="raw_ucs", write_disposition="replace")
+    if pipelines_dir is not None:
+        resolved_pipelines_dir = Path(pipelines_dir).resolve()
+    elif not is_s3:
+        resolved_pipelines_dir = Path(base_url).resolve() / ".dlt"
+    else:
+        resolved_pipelines_dir = DEFAULT_PIPELINES_DIR
+    resolved_pipelines_dir.mkdir(parents=True, exist_ok=True)
+
+    @dlt.resource(name="latest", write_disposition="replace", file_format="parquet")
     def ucs_resource() -> Iterator[list[dict[str, Any]]]:
         yield from _iter_chunks(df, chunk_size=chunk_size)
 
+    destination = dlt.destinations.filesystem(
+        bucket_url=base_url,
+        credentials=credentials,
+        layout="{table_name}/{load_id}.{file_id}.{ext}",
+    )
     pipeline = dlt.pipeline(
-        pipeline_name="ucs_satellites",
-        destination=dlt.destinations.duckdb(str(resolved_db)),
-        dataset_name="raw_space",
-        pipelines_dir=str(resolved_db.parent / ".dlt"),
+        pipeline_name="ucs_satellites_s3",
+        destination=destination,
+        dataset_name="ucs",
+        pipelines_dir=str(resolved_pipelines_dir),
     )
     return pipeline.run(ucs_resource())
 
@@ -185,28 +224,40 @@ def load_ucs(
 def run(
     source: str | Path | None = None,
     url: str | None = None,
-    db_path: str | Path | None = None,
+    bucket: str | None = None,
+    endpoint_url: str | None = None,
 ) -> int:
-    """Fetch, parse, and load the UCS Satellite Database."""
+    """Fetch, parse, and land the UCS Satellite Database as Parquet into S3."""
+    resolved_bucket = get_raw_bucket(bucket)
+    bucket_url = f"s3://{resolved_bucket}"
     raw_text = fetch_ucs_text(source=source, url=url)
     df = parse_ucs_csv(raw_text)
-    load_info = load_ucs(df, db_path=db_path)
+    load_info = load_ucs(df, bucket_url=bucket_url, endpoint_url=endpoint_url)
     load_info.raise_on_failed_jobs()
     row_count = len(df)
-    print(f"Loaded {row_count:,} rows into raw_space.raw_ucs ({get_db_path(db_path)})")
+    print(
+        f"Loaded {row_count:,} rows as Parquet to {bucket_url}/ucs/latest/ "
+        f"(endpoint: {get_s3_endpoint(endpoint_url)})"
+    )
     return row_count
 
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Load the UCS Satellite Database into DuckDB."
+        description="Load the UCS Satellite Database Parquet snapshot into S3 raw landing zone."
     )
     parser.add_argument("--source", default=None, help="Local UCS CSV/TSV path")
     parser.add_argument("--url", default=None, help="Override UCS download URL")
-    parser.add_argument("--db-path", default=None, help="Target DuckDB path")
+    parser.add_argument("--bucket", default=None, help="Target S3 bucket name")
+    parser.add_argument("--endpoint-url", default=None, help="Override AWS S3 endpoint URL")
     return parser.parse_args()
 
 
 if __name__ == "__main__":
     args = _parse_args()
-    run(source=args.source, url=args.url, db_path=args.db_path)
+    run(
+        source=args.source,
+        url=args.url,
+        bucket=args.bucket,
+        endpoint_url=args.endpoint_url,
+    )

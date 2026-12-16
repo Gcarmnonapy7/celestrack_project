@@ -2,21 +2,32 @@ version: 2
 
 sources:
   - name: raw_space
-    description: Raw satellite catalogs ingested via dlt into DuckDB.
+    description: External Parquet snapshots stored in the Terraform-managed S3 raw landing bucket (LocalStack in local env).
     schema: raw_space
     tables:
       - name: raw_satcat
-        description: Daily full snapshot of the CelesTrak SATCAT catalog.
-        columns:
-          - name: norad_cat_id
-            description: NORAD catalog identifier assigned to each tracked object.
-            data_tests:
-              - not_null
-              - unique
+        description: Daily Parquet snapshots of CelesTrak SATCAT under s3://<bucket>/satcat/YYYY-MM-DD/.
+        meta:
+          external_location: "read_parquet('s3://{{ env_var('RAW_S3_BUCKET', 'orbital-warehouse-raw-landing-local') }}/satcat/**/*.parquet', union_by_name=true)"
       - name: raw_ucs
-        description: Static Union of Concerned Scientists (UCS) Satellite Database for commercial metadata enrichment.
-        columns:
-          - name: norad_number
-            description: NORAD catalog number for matching against CelesTrak SATCAT.
-            data_tests:
-              - not_null
+        description: Latest UCS Satellite Database Parquet snapshot under s3://<bucket>/ucs/latest/.
+        meta:
+          external_location: "read_parquet('s3://{{ env_var('RAW_S3_BUCKET', 'orbital-warehouse-raw-landing-local') }}/ucs/latest/*.parquet', union_by_name=true)"
+
+models:
+  - name: stg_satcat
+    description: Latest cleaned CelesTrak SATCAT snapshot read directly from S3 Parquet via DuckDB httpfs.
+    columns:
+      - name: norad_cat_id
+        description: Unique NORAD catalog identifier in the latest SATCAT snapshot.
+        data_tests:
+          - not_null
+          - unique
+  - name: stg_ucs
+    description: Deduplicated UCS Satellite Database read directly from S3 Parquet via DuckDB httpfs.
+    columns:
+      - name: norad_cat_id
+        description: Unique NORAD catalog identifier in the UCS enrichment dataset.
+        data_tests:
+          - not_null
+          - unique

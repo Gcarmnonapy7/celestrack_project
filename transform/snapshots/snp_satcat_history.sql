@@ -24,6 +24,14 @@ select
     try_cast(nullif(trim(perigee), '') as double) as perigee,
     try_cast(nullif(trim(inclination), '') as double) as inclination,
     cast(ingested_at as timestamptz) as ingested_at
-from {{ source('raw_space', 'raw_satcat') }}
+from read_parquet(
+    's3://{{ env_var("RAW_S3_BUCKET", "orbital-warehouse-raw-landing-local") }}/satcat/**/*.parquet',
+    union_by_name=true
+)
+where try_cast(trim(norad_cat_id) as bigint) is not null
+qualify row_number() over (
+    partition by cast(trim(norad_cat_id) as bigint)
+    order by cast(ingested_at as timestamptz) desc
+) = 1
 
 {% endsnapshot %}

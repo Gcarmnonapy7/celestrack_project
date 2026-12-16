@@ -1,5 +1,9 @@
-with source as (
-    select * from {{ source('raw_space', 'raw_ucs') }}
+with raw_parquet as (
+    select *
+    from read_parquet(
+        's3://{{ env_var("RAW_S3_BUCKET", "orbital-warehouse-raw-landing-local") }}/ucs/latest/*.parquet',
+        union_by_name=true
+    )
 ),
 
 staged as (
@@ -21,7 +25,7 @@ staged as (
         nullif(trim(launch_vehicle), '') as launch_vehicle,
         cast(ingested_at as timestamptz) as ingested_at,
         _dlt_id
-    from source
+    from raw_parquet
     where try_cast(trim(norad_number) as bigint) is not null
 ),
 

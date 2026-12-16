@@ -10,6 +10,8 @@ from airflow.operators.bash import BashOperator
 
 PROJECT_DIR = os.environ.get("ORBITAL_PROJECT_DIR", "/opt/airflow/project")
 VENV_BIN = os.environ.get("ORBITAL_VENV_BIN", "/opt/orbital-venv/bin")
+AWS_ENDPOINT_URL = os.environ.get("AWS_ENDPOINT_URL", "http://localstack:4566")
+RAW_S3_BUCKET = os.environ.get("RAW_S3_BUCKET", "orbital-warehouse-raw-landing-local")
 
 default_args = {
     "owner": "data-engineering",
@@ -30,7 +32,10 @@ with DAG(
 ) as dag:
     extract_load_satcat = BashOperator(
         task_id="extract_load_satcat",
-        bash_command=f"{VENV_BIN}/python {PROJECT_DIR}/ingestion/load_celestrak.py",
+        bash_command=(
+            f"{VENV_BIN}/python {PROJECT_DIR}/ingestion/load_celestrak.py "
+            f"--bucket {RAW_S3_BUCKET} --endpoint-url {AWS_ENDPOINT_URL}"
+        ),
     )
 
     dbt_snapshot = BashOperator(

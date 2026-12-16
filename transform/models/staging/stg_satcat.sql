@@ -1,8 +1,12 @@
-with source as (
-    select * from {{ source('raw_space', 'raw_satcat') }}
+with raw_parquet as (
+    select *
+    from read_parquet(
+        's3://{{ env_var("RAW_S3_BUCKET", "orbital-warehouse-raw-landing-local") }}/satcat/**/*.parquet',
+        union_by_name=true
+    )
 ),
 
-staged as (
+latest_snapshot as (
     select
         cast(trim(norad_cat_id) as bigint) as norad_cat_id,
         nullif(trim(object_id), '') as object_id,
@@ -22,7 +26,12 @@ staged as (
         upper(nullif(trim(orbit_center), '')) as orbit_center,
         upper(nullif(trim(orbit_type), '')) as orbit_type,
         cast(ingested_at as timestamptz) as ingested_at
-    from source
+    from raw_parquet
+    where try_cast(trim(norad_cat_id) as bigint) is not null
+    qualify row_number() over (
+        partition by cast(trim(norad_cat_id) as bigint)
+        order by cast(ingested_at as timestamptz) desc
+    ) = 1
 )
 
-select * from staged
+select * from latest_snapshot
