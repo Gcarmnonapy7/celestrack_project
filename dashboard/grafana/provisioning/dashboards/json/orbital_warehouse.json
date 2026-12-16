@@ -157,7 +157,7 @@
           "editorMode": "code",
           "format": 1,
           "rawQuery": true,
-          "rawSql": "WITH years AS (\n  SELECT UNNEST(generate_series(1957, EXTRACT(YEAR FROM CURRENT_DATE)::INTEGER)) AS year\n),\nleo_events AS (\n  SELECT\n    e.event_year AS year,\n    e.object_type,\n    SUM(e.event_delta) AS net_change\n  FROM marts.fct_orbital_events e\n  JOIN marts.dim_objects d ON e.norad_cat_id = d.norad_cat_id\n  WHERE d.apogee < 2000\n    AND e.object_type IN ('PAY', 'R/B', 'DEB')\n    AND ('ALL' IN (${owner_code:sqlstring}) OR e.owner_code IN (${owner_code:sqlstring}))\n    AND ('ALL' IN (${orbit_regime:sqlstring}) OR d.orbit_regime IN (${orbit_regime:sqlstring}))\n  GROUP BY 1, 2\n),\ngrid AS (\n  SELECT y.year, t.object_type, COALESCE(le.net_change, 0) AS net_change\n  FROM years y\n  CROSS JOIN (VALUES ('PAY'), ('R/B'), ('DEB')) AS t(object_type)\n  LEFT JOIN leo_events le ON le.year = y.year AND le.object_type = t.object_type\n),\ncumulative AS (\n  SELECT\n    MAKE_TIMESTAMP(year, 1, 1, 0, 0, 0) AS time,\n    object_type,\n    SUM(net_change) OVER (PARTITION BY object_type ORDER BY year ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS active_objects\n  FROM grid\n)\nSELECT\n  time,\n  MAX(CASE WHEN object_type = 'PAY' THEN active_objects END)::DOUBLE AS \"Payloads (PAY)\",\n  MAX(CASE WHEN object_type = 'R/B' THEN active_objects END)::DOUBLE AS \"Rocket Bodies (R/B)\",\n  MAX(CASE WHEN object_type = 'DEB' THEN active_objects END)::DOUBLE AS \"Debris (DEB)\"\nFROM cumulative\nGROUP BY time\nORDER BY time;",
+          "rawSql": "WITH years AS (\n  SELECT UNNEST(generate_series(1957, EXTRACT(YEAR FROM CURRENT_DATE)::INTEGER)) AS year\n),\nleo_events AS (\n  SELECT\n    e.event_year AS year,\n    e.object_type,\n    SUM(e.event_delta) AS net_change\n  FROM marts.fct_orbital_events e\n  JOIN marts.dim_objects d ON e.norad_cat_id = d.norad_cat_id\n  WHERE d.apogee < 2000\n    AND e.object_type IN ('PAY', 'R/B', 'DEB')\n    AND ('__ALL__' IN (${owner_code:sqlstring}) OR e.owner_code IN (${owner_code:sqlstring}))\n    AND ('__ALL__' IN (${orbit_regime:sqlstring}) OR d.orbit_regime IN (${orbit_regime:sqlstring}))\n  GROUP BY 1, 2\n),\ngrid AS (\n  SELECT y.year, t.object_type, COALESCE(le.net_change, 0) AS net_change\n  FROM years y\n  CROSS JOIN (VALUES ('PAY'), ('R/B'), ('DEB')) AS t(object_type)\n  LEFT JOIN leo_events le ON le.year = y.year AND le.object_type = t.object_type\n),\ncumulative AS (\n  SELECT\n    MAKE_TIMESTAMP(year, 1, 1, 0, 0, 0) AS time,\n    object_type,\n    SUM(net_change) OVER (PARTITION BY object_type ORDER BY year ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS active_objects\n  FROM grid\n)\nSELECT\n  time,\n  MAX(CASE WHEN object_type = 'PAY' THEN active_objects END)::DOUBLE AS \"Payloads (PAY)\",\n  MAX(CASE WHEN object_type = 'R/B' THEN active_objects END)::DOUBLE AS \"Rocket Bodies (R/B)\",\n  MAX(CASE WHEN object_type = 'DEB' THEN active_objects END)::DOUBLE AS \"Debris (DEB)\"\nFROM cumulative\nGROUP BY time\nORDER BY time;",
           "refId": "A"
         }
       ],
@@ -249,7 +249,7 @@
           "editorMode": "code",
           "format": 1,
           "rawQuery": true,
-          "rawSql": "SELECT\n  orbit_regime AS \"Orbit Regime\",\n  COUNT(*)::DOUBLE AS \"Cataloged Objects\"\nFROM marts.dim_objects\nWHERE orbit_regime IN ('LEO', 'MEO', 'GEO', 'HEO / Deep Space')\n  AND ('ALL' IN (${owner_code:sqlstring}) OR owner_code IN (${owner_code:sqlstring}))\n  AND ('ALL' IN (${orbit_regime:sqlstring}) OR orbit_regime IN (${orbit_regime:sqlstring}))\nGROUP BY orbit_regime\nORDER BY CASE orbit_regime\n  WHEN 'LEO' THEN 1\n  WHEN 'MEO' THEN 2\n  WHEN 'GEO' THEN 3\n  WHEN 'HEO / Deep Space' THEN 4\n  ELSE 5\nEND;",
+          "rawSql": "SELECT\n  orbit_regime AS \"Orbit Regime\",\n  COUNT(*)::DOUBLE AS \"Cataloged Objects\"\nFROM marts.dim_objects\nWHERE orbit_regime IN ('LEO', 'MEO', 'GEO', 'HEO / Deep Space')\n  AND ('__ALL__' IN (${owner_code:sqlstring}) OR owner_code IN (${owner_code:sqlstring}))\n  AND ('__ALL__' IN (${orbit_regime:sqlstring}) OR orbit_regime IN (${orbit_regime:sqlstring}))\nGROUP BY orbit_regime\nORDER BY CASE orbit_regime\n  WHEN 'LEO' THEN 1\n  WHEN 'MEO' THEN 2\n  WHEN 'GEO' THEN 3\n  WHEN 'HEO / Deep Space' THEN 4\n  ELSE 5\nEND;",
           "refId": "A"
         }
       ],
@@ -343,7 +343,7 @@
           "editorMode": "code",
           "format": 1,
           "rawQuery": true,
-          "rawSql": "SELECT\n  CAST(launch_year AS VARCHAR) AS \"Year\",\n  COUNT(*) FILTER (WHERE owner_code = 'US')::DOUBLE AS \"US\",\n  COUNT(*) FILTER (WHERE owner_code = 'CIS')::DOUBLE AS \"CIS\",\n  COUNT(*) FILTER (WHERE owner_code = 'PRC')::DOUBLE AS \"PRC\",\n  COUNT(*) FILTER (WHERE owner_code NOT IN ('US', 'CIS', 'PRC') OR owner_code IS NULL)::DOUBLE AS \"Other\"\nFROM marts.dim_objects\nWHERE launch_year IS NOT NULL\n  AND ('ALL' IN (${owner_code:sqlstring}) OR owner_code IN (${owner_code:sqlstring}))\n  AND ('ALL' IN (${orbit_regime:sqlstring}) OR orbit_regime IN (${orbit_regime:sqlstring}))\nGROUP BY launch_year\nORDER BY launch_year;",
+          "rawSql": "SELECT\n  CAST(launch_year AS VARCHAR) AS \"Year\",\n  COUNT(*) FILTER (WHERE owner_code = 'US')::DOUBLE AS \"US\",\n  COUNT(*) FILTER (WHERE owner_code = 'CIS')::DOUBLE AS \"CIS\",\n  COUNT(*) FILTER (WHERE owner_code = 'PRC')::DOUBLE AS \"PRC\",\n  COUNT(*) FILTER (WHERE owner_code NOT IN ('US', 'CIS', 'PRC') OR owner_code IS NULL)::DOUBLE AS \"Other\"\nFROM marts.dim_objects\nWHERE launch_year IS NOT NULL\n  AND ('__ALL__' IN (${owner_code:sqlstring}) OR owner_code IN (${owner_code:sqlstring}))\n  AND ('__ALL__' IN (${orbit_regime:sqlstring}) OR orbit_regime IN (${orbit_regime:sqlstring}))\nGROUP BY launch_year\nORDER BY launch_year;",
           "refId": "A"
         }
       ],
@@ -480,7 +480,7 @@
           "editorMode": "code",
           "format": 1,
           "rawQuery": true,
-          "rawSql": "SELECT\n  s.launch_site_code,\n  s.site_name,\n  s.country,\n  s.latitude,\n  s.longitude,\n  COUNT(o.norad_cat_id)::DOUBLE AS launched_objects\nFROM marts.dim_launch_sites s\nJOIN marts.dim_objects o ON s.launch_site_code = o.launch_site_code\nWHERE s.latitude IS NOT NULL\n  AND s.longitude IS NOT NULL\n  AND ('ALL' IN (${owner_code:sqlstring}) OR o.owner_code IN (${owner_code:sqlstring}))\n  AND ('ALL' IN (${orbit_regime:sqlstring}) OR o.orbit_regime IN (${orbit_regime:sqlstring}))\nGROUP BY 1, 2, 3, 4, 5\nORDER BY launched_objects DESC;",
+          "rawSql": "SELECT\n  s.launch_site_code,\n  s.site_name,\n  s.country,\n  s.latitude,\n  s.longitude,\n  COUNT(o.norad_cat_id)::DOUBLE AS launched_objects\nFROM marts.dim_launch_sites s\nJOIN marts.dim_objects o ON s.launch_site_code = o.launch_site_code\nWHERE s.latitude IS NOT NULL\n  AND s.longitude IS NOT NULL\n  AND ('__ALL__' IN (${owner_code:sqlstring}) OR o.owner_code IN (${owner_code:sqlstring}))\n  AND ('__ALL__' IN (${orbit_regime:sqlstring}) OR o.orbit_regime IN (${orbit_regime:sqlstring}))\nGROUP BY 1, 2, 3, 4, 5\nORDER BY launched_objects DESC;",
           "refId": "A"
         }
       ],
@@ -553,7 +553,7 @@
           "editorMode": "code",
           "format": 1,
           "rawQuery": true,
-          "rawSql": "SELECT\n  norad_cat_id AS \"NORAD ID\",\n  object_name AS \"Object Name\",\n  object_type AS \"Type\",\n  owner_code AS \"Owner\",\n  orbit_regime AS \"Orbit Regime\",\n  previous_ops_status_code AS \"Prev Status\",\n  ops_status_code AS \"Current Status\",\n  CAST(decay_date AS VARCHAR) AS \"Decay Date\",\n  CAST(valid_from AS VARCHAR) AS \"Detected At (UTC)\"\nFROM marts.dim_object_history\nWHERE is_current = TRUE\n  AND (\n    (decay_date IS NOT NULL AND decay_date >= CURRENT_DATE - INTERVAL '7 days')\n    OR (\n      previous_ops_status_code IS NOT NULL\n      AND ops_status_code IS DISTINCT FROM previous_ops_status_code\n      AND valid_from >= CURRENT_TIMESTAMP - INTERVAL '7 days'\n    )\n  )\n  AND ('ALL' IN (${owner_code:sqlstring}) OR owner_code IN (${owner_code:sqlstring}))\n  AND ('ALL' IN (${orbit_regime:sqlstring}) OR orbit_regime IN (${orbit_regime:sqlstring}))\nORDER BY COALESCE(decay_date, CAST(valid_from AS DATE)) DESC, norad_cat_id DESC\nLIMIT 100;",
+          "rawSql": "SELECT\n  norad_cat_id AS \"NORAD ID\",\n  object_name AS \"Object Name\",\n  object_type AS \"Type\",\n  owner_code AS \"Owner\",\n  orbit_regime AS \"Orbit Regime\",\n  previous_ops_status_code AS \"Prev Status\",\n  ops_status_code AS \"Current Status\",\n  CAST(decay_date AS VARCHAR) AS \"Decay Date\",\n  CAST(valid_from AS VARCHAR) AS \"Detected At (UTC)\"\nFROM marts.dim_object_history\nWHERE is_current = TRUE\n  AND (\n    (decay_date IS NOT NULL AND decay_date >= CURRENT_DATE - INTERVAL '7 days')\n    OR (\n      previous_ops_status_code IS NOT NULL\n      AND ops_status_code IS DISTINCT FROM previous_ops_status_code\n      AND valid_from >= CURRENT_TIMESTAMP - INTERVAL '7 days'\n    )\n  )\n  AND ('__ALL__' IN (${owner_code:sqlstring}) OR owner_code IN (${owner_code:sqlstring}))\n  AND ('__ALL__' IN (${orbit_regime:sqlstring}) OR orbit_regime IN (${orbit_regime:sqlstring}))\nORDER BY COALESCE(decay_date, CAST(valid_from AS DATE)) DESC, norad_cat_id DESC\nLIMIT 100;",
           "refId": "A"
         }
       ],
@@ -572,7 +572,7 @@
   "templating": {
     "list": [
       {
-        "allValue": "ALL",
+        "allValue": "'__ALL__'",
         "current": {
           "selected": true,
           "text": [
@@ -593,14 +593,7 @@
         "multi": true,
         "name": "owner_code",
         "options": [],
-        "query": {
-          "dataset": "default",
-          "editorMode": "code",
-          "format": 1,
-          "rawQuery": true,
-          "rawSql": "SELECT DISTINCT owner_code FROM marts.dim_objects WHERE owner_code IS NOT NULL ORDER BY owner_code;",
-          "refId": "A"
-        },
+        "query": "SELECT DISTINCT owner_code FROM marts.dim_objects WHERE owner_code IS NOT NULL ORDER BY owner_code;",
         "refresh": 1,
         "regex": "",
         "skipUrlSync": false,
@@ -608,7 +601,7 @@
         "type": "query"
       },
       {
-        "allValue": "ALL",
+        "allValue": "'__ALL__'",
         "current": {
           "selected": true,
           "text": [
@@ -629,14 +622,7 @@
         "multi": true,
         "name": "orbit_regime",
         "options": [],
-        "query": {
-          "dataset": "default",
-          "editorMode": "code",
-          "format": 1,
-          "rawQuery": true,
-          "rawSql": "SELECT DISTINCT orbit_regime FROM marts.dim_objects WHERE orbit_regime IS NOT NULL ORDER BY orbit_regime;",
-          "refId": "A"
-        },
+        "query": "SELECT DISTINCT orbit_regime FROM marts.dim_objects WHERE orbit_regime IS NOT NULL ORDER BY orbit_regime;",
         "refresh": 1,
         "regex": "",
         "skipUrlSync": false,
