@@ -8,7 +8,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from ingestion.load_celestrak import load_satcat, parse_satcat_csv
+from ingestion.load_celestrak import fetch_satcat_csv, load_satcat, parse_satcat_csv
 from ingestion.load_ucs import load_ucs, parse_ucs_csv
 
 SATCAT_FIXTURE = """OBJECT_NAME,OBJECT_ID,NORAD_CAT_ID,OBJECT_TYPE,OPS_STATUS_CODE,OWNER,LAUNCH_DATE,LAUNCH_SITE,DECAY_DATE,PERIOD,INCLINATION,APOGEE,PERIGEE,RCS,DATA_STATUS_CODE,ORBIT_CENTER,ORBIT_TYPE
@@ -162,3 +162,42 @@ def test_load_ucs_idempotent_parquet_replace(tmp_path: Path) -> None:
     assert row_count == 2
     for expected in ("norad_number", "operator_owner", "purpose", "ingested_at"):
         assert expected in cols
+
+
+def test_fetch_satcat_uses_daily_cache_without_http(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_file = tmp_path / "satcat_2026-12-16.csv"
+    cache_file.write_text(SATCAT_FIXTURE, encoding="utf-8")
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("HTTP GET should not be called when today's cache exists")
+
+    monkeypatch.setattr("ingestion.load_celestrak.requests.get", _fail_if_called)
+
+    text = fetch_satcat_csv(snapshot_date="2026-12-16", cache_dir=tmp_path)
+    assert "ISS (ZARYA)" in text
+
+
+def test_fetch_satcat_falls_back_to_cache_on_403(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import requests as req
+
+    prior_cache = tmp_path / "satcat_2026-12-15.csv"
+    prior_cache.write_text(SATCAT_FIXTURE, encoding="utf-8")
+
+    class _Resp403:
+        status_code = 403
+
+        def raise_for_status(self) -> None:
+            raise req.HTTPError("403 Forbidden", response=self)
+
+    monkeypatch.setattr(
+        "ingestion.load_celestrak.requests.get", lambda *args, **kwargs: _Resp403()
+    )
+
+    text = fetch_satcat_csv(
+        snapshot_date="2026-12-16", cache_dir=tmp_path, force_refresh=True
+    )
+    assert "ISS (ZARYA)" in text

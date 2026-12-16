@@ -1,6 +1,7 @@
 # DuckDB local database files & local raw caches
 data/*.duckdb*
 data/*.csv
+data/*.tsv
 
 # dbt build artifacts & packages
 transform/target/

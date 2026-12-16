@@ -18,6 +18,7 @@ SATCAT_URL = "https://celestrak.org/pub/satcat.csv"
 REQUIRED_COLUMNS = ("NORAD_CAT_ID", "OBJECT_TYPE", "APOGEE", "PERIGEE")
 DEFAULT_RAW_BUCKET = "orbital-warehouse-raw-landing-local"
 DEFAULT_S3_ENDPOINT = "http://localhost:4566"
+DEFAULT_CACHE_DIR = Path(__file__).resolve().parent.parent / "data"
 DEFAULT_PIPELINES_DIR = Path(
     os.environ.get(
         "DLT_PIPELINES_DIR",
@@ -49,12 +50,31 @@ def build_s3_credentials(endpoint_url: str | None = None) -> AwsCredentials:
     )
 
 
+def _latest_cached_satcat(cache_dir: Path) -> Path | None:
+    """Return the most recent non-empty cached satcat_YYYY-MM-DD.csv file, if any."""
+    if not cache_dir.is_dir():
+        return None
+    candidates = sorted(
+        (p for p in cache_dir.glob("satcat_*.csv") if p.is_file() and p.stat().st_size > 0),
+        reverse=True,
+    )
+    return candidates[0] if candidates else None
+
+
 def fetch_satcat_csv(
     source: str | Path | None = None,
     url: str = SATCAT_URL,
     timeout: int = 60,
+    snapshot_date: str | None = None,
+    cache_dir: str | Path | None = DEFAULT_CACHE_DIR,
+    force_refresh: bool = False,
 ) -> str:
-    """Read SATCAT CSV from a local file path or download from CelesTrak."""
+    """Read SATCAT CSV from a local file, today's daily cache, or CelesTrak HTTP.
+
+    CelesTrak updates satcat.csv once daily and enforces a 2-hour IP rate limit on
+    repeated downloads. Caching each UTC day's download under data/satcat_YYYY-MM-DD.csv
+    avoids unnecessary repeat fetches and falls back to the latest local cache on 403/429.
+    """
     local_source = source or os.environ.get("SATCAT_DATA_PATH")
     if local_source:
         path = Path(local_source).expanduser().resolve()
@@ -62,13 +82,46 @@ def fetch_satcat_csv(
             raise FileNotFoundError(f"SATCAT source file not found: {path}")
         return path.read_text(encoding="utf-8-sig")
 
-    response = requests.get(
-        url,
-        headers={"User-Agent": "orbital-warehouse/0.1"},
-        timeout=timeout,
+    date_partition = snapshot_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    resolved_cache_dir = Path(cache_dir).expanduser().resolve() if cache_dir else None
+    today_cache = (
+        resolved_cache_dir / f"satcat_{date_partition}.csv"
+        if resolved_cache_dir
+        else None
     )
-    response.raise_for_status()
-    return response.text
+
+    if today_cache and not force_refresh and today_cache.is_file() and today_cache.stat().st_size > 0:
+        print(
+            f"Using cached daily SATCAT snapshot: {today_cache} "
+            "(pass --force-refresh to re-download)"
+        )
+        return today_cache.read_text(encoding="utf-8-sig")
+
+    try:
+        response = requests.get(
+            url,
+            headers={"User-Agent": "orbital-warehouse/0.1"},
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        text = response.text
+        if today_cache:
+            today_cache.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = today_cache.with_suffix(".csv.tmp")
+            tmp_path.write_text(text, encoding="utf-8")
+            tmp_path.replace(today_cache)
+        return text
+    except requests.HTTPError as exc:
+        status = exc.response.status_code if exc.response is not None else None
+        if status in (403, 429) and resolved_cache_dir is not None:
+            fallback = _latest_cached_satcat(resolved_cache_dir)
+            if fallback is not None:
+                print(
+                    f"Warning: CelesTrak returned HTTP {status} (rate-limited). "
+                    f"Falling back to cached snapshot: {fallback}"
+                )
+                return fallback.read_text(encoding="utf-8-sig")
+        raise
 
 
 def _normalize_nulls(df: pd.DataFrame) -> pd.DataFrame:
@@ -166,12 +219,18 @@ def run(
     bucket: str | None = None,
     endpoint_url: str | None = None,
     snapshot_date: str | None = None,
+    force_refresh: bool = False,
 ) -> int:
     """Fetch, parse, and land CelesTrak SATCAT daily Parquet snapshot into S3."""
     date_partition = snapshot_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     resolved_bucket = get_raw_bucket(bucket)
     bucket_url = f"s3://{resolved_bucket}"
-    csv_text = fetch_satcat_csv(source=source, url=url)
+    csv_text = fetch_satcat_csv(
+        source=source,
+        url=url,
+        snapshot_date=date_partition,
+        force_refresh=force_refresh,
+    )
     df = parse_satcat_csv(csv_text)
     load_info = load_satcat(
         df,
@@ -197,6 +256,11 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--bucket", default=None, help="Target S3 bucket name")
     parser.add_argument("--endpoint-url", default=None, help="Override AWS S3 endpoint URL")
     parser.add_argument("--snapshot-date", default=None, help="Partition date (YYYY-MM-DD)")
+    parser.add_argument(
+        "--force-refresh",
+        action="store_true",
+        help="Ignore today's local cache and re-download from CelesTrak",
+    )
     return parser.parse_args()
 
 
@@ -208,4 +272,5 @@ if __name__ == "__main__":
         bucket=args.bucket,
         endpoint_url=args.endpoint_url,
         snapshot_date=args.snapshot_date,
+        force_refresh=args.force_refresh,
     )
