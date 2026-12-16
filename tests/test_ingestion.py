@@ -1,0 +1,149 @@
+"""Offline unit tests for CelesTrak SATCAT and UCS ingestion pipelines."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+import duckdb
+import pytest
+
+from ingestion.load_celestrak import load_satcat, parse_satcat_csv
+from ingestion.load_ucs import load_ucs, parse_ucs_csv
+
+SATCAT_FIXTURE = """OBJECT_NAME,OBJECT_ID,NORAD_CAT_ID,OBJECT_TYPE,OPS_STATUS_CODE,OWNER,LAUNCH_DATE,LAUNCH_SITE,DECAY_DATE,PERIOD,INCLINATION,APOGEE,PERIGEE,RCS,DATA_STATUS_CODE,ORBIT_CENTER,ORBIT_TYPE
+ISS (ZARYA),1998-067A,25544,PAY,+,ISS,1998-11-20,TYMSC,,92.90,51.64,422,418,402.80,,EA,ORB
+SL-1 R/B,1957-001A,1,R/B,D,CIS,1957-10-04,TYMSC,1957-12-01,96.19,65.10,938,214,20.42,,EA,IMP
+FENGYUN 1C DEB,1999-025DX,31114,DEB,,PRC,1999-05-10,TSC,,101.20,98.80,860,780,   ,,EA,ORB
+"""
+
+UCS_TSV_FIXTURE = (
+    "Name of Satellite, Alternate Names\tCountry/Org of UN Registry\tOperator/Owner\t"
+    "Users\tPurpose\tLaunch Mass (kg.)\tNORAD Number\tUnnamed: 7\t\n"
+    "ISS (Zarya)\tMultinational\tNASA/Roscosmos\tGovernment\tSpace Science\t420000\t25544\t\t\n"
+    "Starlink-1007\tUSA\tSpaceX\tCommercial\tCommunications\t260\t44713\t\t\n"
+    "\t\t\t\t\t\t\t\t\n"
+)
+
+UCS_CSV_FIXTURE = (
+    "Name of Satellite,Operator/Owner,Purpose,Launch Mass (kg.),NORAD Number\n"
+    "Landsat 9,NASA/USGS,Earth Observation,2711,49260\n"
+)
+
+
+def test_parse_satcat_valid_schema() -> None:
+    ts = datetime(2026, 1, 1, 6, 30, tzinfo=timezone.utc)
+    df = parse_satcat_csv(SATCAT_FIXTURE, ingested_at=ts)
+
+    assert len(df) == 3
+    for col in ("NORAD_CAT_ID", "OBJECT_TYPE", "APOGEE", "PERIGEE", "ingested_at"):
+        assert col in df.columns
+
+    # Verify blank / whitespace-only cells normalize to None
+    assert df.loc[0, "DECAY_DATE"] is None
+    assert df.loc[2, "OPS_STATUS_CODE"] is None
+    assert df.loc[2, "RCS"] is None
+    # Verify IDs and altitudes remain strings without float suffix
+    assert df.loc[0, "NORAD_CAT_ID"] == "25544"
+    assert df.loc[0, "APOGEE"] == "422"
+    assert df.loc[0, "PERIGEE"] == "418"
+    assert df.loc[0, "ingested_at"] == ts
+
+
+@pytest.mark.parametrize("missing_col", ["NORAD_CAT_ID", "OBJECT_TYPE", "APOGEE", "PERIGEE"])
+def test_parse_satcat_missing_required_columns(missing_col: str) -> None:
+    header = ["NORAD_CAT_ID", "OBJECT_TYPE", "APOGEE", "PERIGEE"]
+    values = ["25544", "PAY", "422", "418"]
+    idx = header.index(missing_col)
+    header.pop(idx)
+    values.pop(idx)
+    csv_text = f"{','.join(header)}\n{','.join(values)}\n"
+
+    with pytest.raises(ValueError, match=missing_col):
+        parse_satcat_csv(csv_text)
+
+
+def test_parse_satcat_empty_rows() -> None:
+    header_only = "OBJECT_NAME,NORAD_CAT_ID,OBJECT_TYPE,APOGEE,PERIGEE\n"
+    with pytest.raises(ValueError, match="0 data rows"):
+        parse_satcat_csv(header_only)
+
+
+def test_load_satcat_idempotent_replace(tmp_path: Path) -> None:
+    db_path = tmp_path / "test_orbital.duckdb"
+    df = parse_satcat_csv(SATCAT_FIXTURE)
+
+    first = load_satcat(df, db_path=db_path)
+    first.raise_on_failed_jobs()
+
+    second = load_satcat(df, db_path=db_path)
+    second.raise_on_failed_jobs()
+
+    with duckdb.connect(str(db_path), read_only=True) as conn:
+        row_count = conn.execute("SELECT COUNT(*) FROM raw_space.raw_satcat").fetchone()[0]
+        columns = {
+            row[0]
+            for row in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'raw_space' AND table_name = 'raw_satcat'"
+            ).fetchall()
+        }
+
+    assert row_count == 3
+    for expected in ("norad_cat_id", "object_type", "apogee", "perigee", "ingested_at"):
+        assert expected in columns
+
+
+def test_parse_ucs_tsv_and_csv() -> None:
+    ts = datetime(2026, 1, 1, 6, 30, tzinfo=timezone.utc)
+
+    tsv_df = parse_ucs_csv(UCS_TSV_FIXTURE, ingested_at=ts)
+    assert len(tsv_df) == 2
+    assert all(not col.startswith("Unnamed:") and col != "" for col in tsv_df.columns)
+    assert list(tsv_df["NORAD Number"]) == ["25544", "44713"]
+    assert tsv_df.loc[0, "Operator/Owner"] == "NASA/Roscosmos"
+    assert tsv_df.loc[1, "Purpose"] == "Communications"
+    assert tsv_df.loc[0, "ingested_at"] == ts
+
+    csv_df = parse_ucs_csv(UCS_CSV_FIXTURE, ingested_at=ts)
+    assert len(csv_df) == 1
+    assert csv_df.loc[0, "NORAD Number"] == "49260"
+    assert csv_df.loc[0, "Operator/Owner"] == "NASA/USGS"
+    assert csv_df.loc[0, "Purpose"] == "Earth Observation"
+
+
+def test_parse_ucs_missing_columns_and_empty() -> None:
+    missing_col_csv = "NORAD Number,Operator/Owner\n25544,NASA\n"
+    with pytest.raises(ValueError, match="Purpose"):
+        parse_ucs_csv(missing_col_csv)
+
+    empty_norad_csv = "NORAD Number,Operator/Owner,Purpose\n   ,NASA,Science\n"
+    with pytest.raises(ValueError, match="0 valid rows"):
+        parse_ucs_csv(empty_norad_csv)
+
+
+def test_load_ucs_idempotent_replace(tmp_path: Path) -> None:
+    db_path = tmp_path / "test_ucs.duckdb"
+    df = parse_ucs_csv(UCS_TSV_FIXTURE)
+
+    first = load_ucs(df, db_path=db_path)
+    first.raise_on_failed_jobs()
+
+    second = load_ucs(df, db_path=db_path)
+    second.raise_on_failed_jobs()
+
+    with duckdb.connect(str(db_path), read_only=True) as conn:
+        row_count = conn.execute("SELECT COUNT(*) FROM raw_space.raw_ucs").fetchone()[0]
+        columns = {
+            row[0]
+            for row in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'raw_space' AND table_name = 'raw_ucs'"
+            ).fetchall()
+        }
+
+    assert row_count == 2
+    assert "norad_number" in columns
+    assert "operator_owner" in columns
+    assert "purpose" in columns
+    assert "ingested_at" in columns
