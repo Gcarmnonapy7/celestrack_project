@@ -147,3 +147,4 @@ seeds.launch_sites ───────────────────► 
 - **Zero Infrastructure Drift:** `make infra-plan` immediately following `make infra-apply` verifies `No changes. Your infrastructure matches the configuration.`
 - **DuckDB Concurrency Safety:** Airflow enforces `max_active_runs=1` and Grafana mounts `./data:/data:ro` with `readOnly: true`.
 - **Automated Data Contracts:** Every pipeline run validates uniqueness, non-null keys, accepted domains, `decay_date >= launch_date`, `apogee >= perigee`, and zero duplicate active SCD rows.
+# celestrack_project
